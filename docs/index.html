@@ -894,18 +894,20 @@ async function sendPdf(mid, file){
   }catch(e){ toast('保存できませんでした（'+e.message+'）'); }
 }
 function openPdf(fileId, name){
+  // 先に空のタブを開いておく（取得後に開くとスマホでブロックされるため）
+  const w = window.open('', '_blank');
+  if(w) try{ w.document.write('<p style="font:16px sans-serif;padding:24px">PDFを取り出しています…</p>'); }catch(e){}
   toast('PDFを取り出しています…');
   api('getPdf', { fileId })
     .then(j => {
       const bin = atob(j.data), u8 = new Uint8Array(bin.length);
       for(let k=0;k<bin.length;k++) u8[k] = bin.charCodeAt(k);
       const url = URL.createObjectURL(new Blob([u8], { type:'application/pdf' }));
-      const a = document.createElement('a');
-      a.href = url; a.download = name || j.name || '議事録.pdf';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(()=>URL.revokeObjectURL(url), 60000);
+      if(w && !w.closed){ w.location.href = url; }
+      else { window.location.href = url; }       // タブを開けない端末は、この画面で開く（戻るで議事録へ）
+      setTimeout(()=>URL.revokeObjectURL(url), 600000);
     })
-    .catch(e => toast('開けませんでした（'+e.message+'）'));
+    .catch(e => { if(w && !w.closed) w.close(); toast('開けませんでした（'+e.message+'）'); });
 }
 function removePdf(mid){
   if(!confirm('添付したPDFを外します。よろしいですか？')) return;
@@ -1230,7 +1232,26 @@ function loadAuth(){
 }
 function saveAuth(){ localStorage.setItem(AUTHKEY, JSON.stringify(auth)); }
 
+/** ログイン切れ（サーバーがトークンを覚えていない）時に、合言葉だけ入れ直してもらう */
+async function reauth(){
+  if(DEMO || !auth || !auth.name) throw new Error('ログインし直してください');
+  let pass = lgPassCache;
+  if(!pass) pass = (prompt('ログインが切れました。合言葉を入れてください') || '').trim();
+  if(!pass) throw new Error('合言葉が入力されませんでした');
+  const j = await api('login', { pass, name:auth.name, mode:'login', credId:auth.credId||'', _noretry:1 }, 'youth');
+  auth = { token:j.token, name:j.name, credId:auth.credId||'' };
+  lgPassCache = pass; saveAuth();
+}
 async function api(action, payload, t){
+  try{ return await api1(action, payload, t); }
+  catch(e){
+    if(action==='login' || (payload && payload._noretry) || !/ログインの有効期限|ログインが必要/.test(e.message)) throw e;
+    lgPassCache = '';             // 合言葉が古い場合に備え、入れ直してもらう
+    await reauth();
+    return api1(action, payload, t);
+  }
+}
+async function api1(action, payload, t){
   const c = t || tab;
   const body = Object.assign({ action, committee:c, token:auth && auth.token }, payload||{});
   // Google側が一時的にエラーページを返すことがあるので、1度だけ待って再送する
